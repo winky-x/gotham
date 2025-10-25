@@ -2,11 +2,11 @@ import React, { useState, useCallback, lazy, Suspense, useRef, useEffect } from 
 import { Header } from './components/Header';
 import { ImageUploader } from './components/ImageUploader';
 import { PipelineDisplay } from './components/PipelineDisplay';
-import { analyzeImageLocation, sendMessageToChatbot } from './services/geminiService';
-import type { AnalysisResult, PipelineStage, StageStatus, ChatHistoryItem } from './types';
+import { analyzeImageLocation } from './services/geminiService';
+import type { AnalysisResult, PipelineStage, StageStatus } from './types';
 import { Loader } from './components/Loader';
 import { FloatingInputBar } from './components/FloatingInputBar';
-import { SpinnerIcon, GlobeIcon } from './components/Icon';
+import { GlobeIcon } from './components/Icon';
 import { WelcomeScreen } from './components/WelcomeScreen';
 
 
@@ -14,9 +14,11 @@ const AnalysisResultDisplay = lazy(() =>
   import('./components/AnalysisResultDisplay').then(module => ({ default: module.AnalysisResultDisplay }))
 );
 
+const Chatbot = lazy(() => import('./components/Chatbot').then(module => ({ default: module.Chatbot })));
+
 type Message = {
   id: number;
-  role: 'user' | 'model' | 'error' | 'system' | 'image' | 'pipeline' | 'result';
+  role: 'system' | 'image' | 'pipeline' | 'result' | 'error';
   content: string | React.ReactNode;
 };
 
@@ -32,11 +34,10 @@ const INITIAL_PIPELINE_STAGES: PipelineStage[] = [
 
 const App: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [history, setHistory] = useState<ChatHistoryItem[]>([]);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [isChatOpen, setIsChatOpen] = useState(false);
   const messageListRef = useRef<HTMLDivElement>(null);
   
-  // FIX: Use a ref for unique IDs to prevent issues with rapid state updates.
   const nextId = useRef(0);
   const getUniqueId = () => nextId.current++;
 
@@ -46,25 +47,22 @@ const App: React.FC = () => {
   
   useEffect(scrollToBottom, [messages]);
 
-  // FIX: Refactor addMessage to use the unique ID generator.
   const addMessage = useCallback((role: Message['role'], content: Message['content']) => {
     setMessages(prev => [...prev, { id: getUniqueId(), role, content }]);
   }, []);
 
   const handleImageUpload = async (file: File) => {
+    if (isProcessing) return;
     const imageUrl = URL.createObjectURL(file);
     
-    // FIX: Create messages with unique IDs and add them in a single, atomic state update.
-    // This solves the missing image preview and duplicate component bugs.
     const imageMessage: Message = { id: getUniqueId(), role: 'image', content: <ImageUploader imageUrl={imageUrl} /> };
     const pipelineMessage: Message = { id: getUniqueId(), role: 'pipeline', content: <PipelineDisplay stages={INITIAL_PIPELINE_STAGES} /> };
-    const pipelineMessageId = pipelineMessage.id; // Get a stable ID for the pipeline message
+    const pipelineMessageId = pipelineMessage.id;
 
-    setMessages(prev => [...prev, imageMessage, pipelineMessage]);
-
+    setMessages([imageMessage, pipelineMessage]);
     setIsProcessing(true);
 
-    let currentStages = INITIAL_PIPELINE_STAGES;
+    let currentStages = [...INITIAL_PIPELINE_STAGES];
     const updateStageStatus = (stageId: string, status: StageStatus, delay: number): Promise<void> => {
         return new Promise(resolve => {
             setTimeout(() => {
@@ -112,26 +110,6 @@ const App: React.FC = () => {
     }
   };
 
-  const handleSendMessage = async (text: string) => {
-    addMessage('user', text);
-    setIsProcessing(true);
-
-    // FIX: Use unique ID for the "thinking" message.
-    const thinkingMessageId = getUniqueId();
-    setMessages(prev => [...prev, {id: thinkingMessageId, role: 'model', content: <div className="flex items-center"><SpinnerIcon className="w-5 h-5 animate-spin mr-2" /> Thinking...</div>}]);
-
-    try {
-      const modelResponse = await sendMessageToChatbot(text, history);
-      setHistory(prev => [...prev, { role: 'user', parts: [{ text }] }, { role: 'model', parts: [{ text: modelResponse }] }]);
-      setMessages(prev => prev.map(msg => msg.id === thinkingMessageId ? {...msg, content: modelResponse} : msg));
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : "Sorry, something went wrong.";
-      setMessages(prev => prev.map(msg => msg.id === thinkingMessageId ? {...msg, role: 'error', content: `Error: ${errorMessage}`} : msg));
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   return (
     <div className="h-screen w-screen flex flex-col font-sans bg-transparent text-gray-800">
       <Header />
@@ -141,22 +119,19 @@ const App: React.FC = () => {
         <main ref={messageListRef} className="flex-1 overflow-y-auto p-4 md:p-6 no-scrollbar pb-32">
           <div className="max-w-4xl mx-auto space-y-6">
             {messages.map((msg) => {
-               const isModelOrSystem = msg.role === 'model' || msg.role === 'system';
-               const isUser = msg.role === 'user';
                const isSpecialCard = msg.role === 'image' || msg.role === 'pipeline' || msg.role === 'result' || msg.role === 'error';
 
               return (
-                <div key={msg.id} className={`flex items-start gap-3 w-full ${isUser ? 'justify-end' : 'justify-start'} animate-fadeInUp`}>
-                  {isModelOrSystem && (
-                    <div className="w-8 h-8 rounded-full bg-blue-100 flex-shrink-0 flex items-center justify-center border border-blue-200/80">
+                <div key={msg.id} className="flex items-start gap-3 w-full justify-start animate-fadeInUp">
+                  {msg.role === 'system' && (
+                     <div className="w-8 h-8 rounded-full bg-blue-100 flex-shrink-0 flex items-center justify-center border border-blue-200/80">
                       <GlobeIcon className="w-5 h-5 text-blue-600" />
                     </div>
                   )}
                   
                   <div className={`
-                      max-w-[calc(100%-44px)]
-                      ${(isUser || isModelOrSystem) ? 'bg-white/60 backdrop-blur-lg border border-gray-200/80 text-gray-800 rounded-2xl p-4 whitespace-pre-wrap' : ''}
-                      ${isSpecialCard ? 'w-full' : ''}
+                      w-full
+                      ${!isSpecialCard ? 'bg-white/60 backdrop-blur-lg border border-gray-200/80 text-gray-800 rounded-2xl p-4 whitespace-pre-wrap max-w-[calc(100%-44px)]' : ''}
                       ${msg.role === 'error' ? 'bg-red-100/60 backdrop-blur-lg border border-red-300/80 text-red-800 rounded-2xl p-4' : ''}
                     `}>
                     {msg.content}
@@ -167,10 +142,15 @@ const App: React.FC = () => {
           </div>
         </main>
       )}
+      {isChatOpen && (
+        <Suspense fallback={<div />}>
+          <Chatbot onClose={() => setIsChatOpen(false)} />
+        </Suspense>
+      )}
       <FloatingInputBar 
-        onSendMessage={handleSendMessage} 
         onImageUpload={handleImageUpload} 
-        isLoading={isProcessing} 
+        onToggleChat={() => setIsChatOpen(true)}
+        isProcessing={isProcessing} 
       />
     </div>
   );

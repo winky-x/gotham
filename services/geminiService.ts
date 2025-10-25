@@ -74,7 +74,6 @@ export const sendMessageToChatbot = async (message: string, history: ChatHistory
         history: history,
     });
     
-    // FIX: Pass the message string directly as per SDK requirements.
-    const response = await chat.sendMessage(message);
+    const response = await chat.sendMessage({ message });
     return response.text;
 };
